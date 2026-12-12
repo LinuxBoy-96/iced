@@ -32,6 +32,9 @@ pub trait Editor: Sized + Default {
     /// Returns the current [`Selection`] of the [`Editor`], if visible.
     fn selection(&self) -> Option<Selection>;
 
+    /// Returns the visible underlines of the [`Editor`].
+    fn underlines(&self) -> Vec<(Rectangle, highlighter::Underline)>;
+
     /// Returns the current selected text of the [`Editor`].
     fn copy(&self) -> Option<String>;
 
@@ -654,6 +657,16 @@ impl State {
 
         if !editor.is_empty() {
             renderer.fill_editor(editor, position, style.value, clip_bounds);
+
+            for (bounds, underline) in editor.underlines() {
+                draw_underline(
+                    renderer,
+                    bounds + (position - Point::ORIGIN),
+                    underline.wavy,
+                    underline.color.unwrap_or(style.value),
+                    clip_bounds,
+                );
+            }
         }
 
         if !self.is_focused() {
@@ -716,6 +729,58 @@ impl State {
     /// Returns whether the cursor of the [`Editor`] is visible.
     pub fn is_cursor_visible(&self) -> bool {
         self.focus.as_ref().is_some_and(Focus::is_cursor_visible)
+    }
+}
+
+fn draw_underline<Renderer: crate::Renderer>(
+    renderer: &mut Renderer,
+    bounds: Rectangle,
+    wavy: bool,
+    color: Color,
+    clip_bounds: Rectangle,
+) {
+    let mut fill = |bounds: Rectangle| {
+        if let Some(bounds) = clip_bounds.intersection(&bounds) {
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds,
+                    snap: false,
+                    ..renderer::Quad::default()
+                },
+                color,
+            );
+        }
+    };
+
+    if !wavy {
+        fill(bounds);
+        return;
+    }
+
+    let thickness = bounds.height;
+    let amplitude = thickness * 2.0;
+    let period = thickness * 4.0;
+
+    let wave = |x: f32| {
+        let phase = (x / period).fract();
+
+        amplitude * (1.0 - (2.0 * phase - 1.0).abs())
+    };
+
+    let mut x = 0.0;
+
+    while x < bounds.width {
+        let step = (bounds.width - x).min(1.0);
+        let (a, b) = (wave(x), wave(x + step));
+
+        fill(Rectangle {
+            x: bounds.x + x,
+            y: bounds.y + a.min(b),
+            width: step,
+            height: (a - b).abs() + thickness,
+        });
+
+        x += step;
     }
 }
 

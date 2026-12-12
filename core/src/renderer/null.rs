@@ -178,6 +178,10 @@ impl text::Editor for () {
         None
     }
 
+    fn underlines(&self) -> Vec<(Rectangle, highlighter::Underline)> {
+        Vec::new()
+    }
+
     fn copy(&self) -> Option<String> {
         None
     }

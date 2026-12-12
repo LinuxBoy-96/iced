@@ -19,6 +19,17 @@ pub struct Style {
     pub color: Option<Color>,
     /// The [`font::Style`] of the text.
     pub style: Option<font::Style>,
+    /// The [`Underline`] of the text.
+    pub underline: Option<Underline>,
+}
+
+/// The underline of some highlighted text.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Underline {
+    /// The [`Color`] of the underline.
+    pub color: Option<Color>,
+    /// Whether the underline is wavy.
+    pub wavy: bool,
 }
 
 impl<T, Input, Theme> Highlighter<Input, Theme> for T

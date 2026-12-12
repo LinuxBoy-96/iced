@@ -2,13 +2,14 @@
 use crate::core::text::editor::{self, Action, Cursor, Direction, Edit, Motion, Selection};
 use crate::core::text::highlighter;
 use crate::core::text::{Alignment, LineHeight, Parser, Position, Wrapping};
-use crate::core::{Font, Pixels, Point, Size};
+use crate::core::{Font, Pixels, Point, Rectangle, Size};
 use crate::text;
 
 use cosmic_text::Edit as _;
 
 use std::borrow::Cow;
 use std::fmt;
+use std::ops::Range;
 use std::sync::{self, Arc, RwLock};
 
 /// A multi-line text editor.
@@ -18,6 +19,7 @@ pub struct Editor(Option<Arc<Internal>>);
 struct Internal {
     editor: cosmic_text::Editor<'static>,
     selection: RwLock<Option<Selection>>,
+    underlines: Vec<Vec<(Range<usize>, highlighter::Underline)>>,
     history: History,
     font: Font,
     bounds: Size,
@@ -228,6 +230,55 @@ impl editor::Editor for Editor {
         *internal.selection.write().expect("Write to cursor cache") = Some(cursor.clone());
 
         Some(cursor)
+    }
+
+    fn underlines(&self) -> Vec<(Rectangle, highlighter::Underline)> {
+        let internal = self.internal();
+        let buffer = buffer_from_editor(&internal.editor);
+        let scroll = buffer.scroll();
+        let hint_factor = internal.hint_factor;
+
+        let mut underlines = Vec::new();
+
+        for run in buffer.layout_runs() {
+            let Some(line) = internal.underlines.get(run.line_i) else {
+                continue;
+            };
+
+            for span in run.decorations {
+                if span.data.text_decoration.underline == cosmic_text::UnderlineStyle::None {
+                    continue;
+                }
+
+                let metrics = span.data.underline_metrics;
+                let y = run.line_y - metrics.offset * span.font_size;
+                let thickness = metrics.thickness * span.font_size;
+                let glyphs = &run.glyphs[span.glyph_range.clone()];
+
+                for (range, underline) in line {
+                    let (start, end) = glyphs
+                        .iter()
+                        .filter(|glyph| glyph.start >= range.start && glyph.end <= range.end)
+                        .fold((f32::INFINITY, f32::NEG_INFINITY), |(start, end), glyph| {
+                            (start.min(glyph.x), end.max(glyph.x + glyph.w))
+                        });
+
+                    if start < end {
+                        underlines.push((
+                            Rectangle {
+                                x: (start - scroll.horizontal) / hint_factor,
+                                y: y / hint_factor,
+                                width: (end - start) / hint_factor,
+                                height: (thickness / hint_factor).max(1.0),
+                            },
+                            *underline,
+                        ));
+                    }
+                }
+            }
+        }
+
+        underlines
     }
 
     fn cursor(&self) -> Cursor {
@@ -632,6 +683,7 @@ impl editor::Editor for Editor {
                 }
 
                 internal.font = new_font;
+                internal.underlines.clear();
                 internal.topmost_line_changed = Some(0);
             }
 
@@ -741,6 +793,7 @@ impl editor::Editor for Editor {
             };
 
             internal.editor.set_cursor(new_cursor);
+            internal.underlines.clear();
 
             shape_until_cursor(&mut internal.editor, &mut font_system.raw);
         });
@@ -789,30 +842,45 @@ impl editor::Editor for Editor {
         let mut font_system = text::font_system().write().expect("Write font system");
 
         let attributes = text::to_attributes(font);
+        let lines = &mut buffer_mut_from_editor(&mut internal.editor).lines;
 
-        for line in &mut buffer_mut_from_editor(&mut internal.editor).lines
-            [current_line..=last_visible_line]
+        internal.underlines.resize_with(lines.len(), Vec::new);
+
+        for (line, underlines) in lines[current_line..=last_visible_line]
+            .iter_mut()
+            .zip(&mut internal.underlines[current_line..=last_visible_line])
         {
             let mut list = cosmic_text::AttrsList::new(&attributes);
+
+            underlines.clear();
 
             for (range, output) in parser.parse_line(line.text()) {
                 let format = highlight(output);
 
-                if format.color.is_some() || format.style.is_some() {
-                    list.add_span(
-                        range,
-                        &cosmic_text::Attrs {
-                            color_opt: format.color.map(text::to_color),
-                            ..if let Some(style) = format.style {
-                                cosmic_text::Attrs {
-                                    style: text::to_style(style),
-                                    ..attributes.clone()
-                                }
-                            } else {
-                                attributes.clone()
-                            }
+                if let Some(underline) = format.underline {
+                    underlines.push((
+                        range.clone(),
+                        highlighter::Underline {
+                            color: underline.color.or(format.color),
+                            ..underline
                         },
-                    );
+                    ));
+                }
+
+                if format.color.is_some() || format.style.is_some() || format.underline.is_some() {
+                    let mut attrs = attributes.clone();
+
+                    attrs.color_opt = format.color.map(text::to_color);
+
+                    if let Some(style) = format.style {
+                        attrs.style = text::to_style(style);
+                    }
+
+                    if format.underline.is_some() {
+                        attrs.text_decoration.underline = cosmic_text::UnderlineStyle::Single;
+                    }
+
+                    list.add_span(range, &attrs);
                 }
             }
 
@@ -868,6 +936,7 @@ impl Default for Internal {
                 },
             )),
             selection: RwLock::new(None),
+            underlines: Vec::new(),
             history: History::new(),
             font: Font::default(),
             bounds: Size::ZERO,
